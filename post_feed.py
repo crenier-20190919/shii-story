@@ -5,6 +5,7 @@
 - 名前の番号で商品を分ける:00a.jpg・00b.jpg → 商品「00」(写真2枚のスワイプ投稿)
 - 番号の小さい商品から、まだ投稿していないものを1日1つ投稿
 - 休み:第2・第4火曜 / 12月31日〜1月5日 / holidays.txt に書いた日付(ストーリーと同じ)
+- 写真は投稿前に自動で4:5(上下カット)に整える(feed_ready/ に保存)
 - 投稿済みの商品は feed_state.json に記録
 """
 
@@ -12,6 +13,7 @@ import datetime
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -19,9 +21,12 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+from PIL import Image, ImageOps
+
 ROOT = Path(__file__).resolve().parent
 PRODUCTS_DIR = ROOT / "products"
 STATE_FILE = ROOT / "feed_state.json"
+READY_DIR = ROOT / "feed_ready"
 HOLIDAYS_FILE = ROOT / "holidays.txt"
 
 API = "https://graph.facebook.com/v23.0"
@@ -83,6 +88,48 @@ def find_products():
         groups.setdefault(m.group(1), []).append((m.group(2).lower(), p))
     return {k: [p for _, p in sorted(v, key=lambda x: (x[0], x[1].name))]
             for k, v in sorted(groups.items(), key=lambda kv: (int(kv[0]), kv[0]))}
+
+
+# ---------- 写真を4:5に整える ----------
+
+def prepare_photos(key, photos):
+    """縦長すぎる写真は上下を、横長すぎる写真は左右をカットして、幅1080pxのJPEGにする"""
+    if READY_DIR.exists():
+        for old in READY_DIR.iterdir():
+            old.unlink()
+    READY_DIR.mkdir(exist_ok=True)
+    out = []
+    for i, p in enumerate(photos, 1):
+        im = ImageOps.exif_transpose(Image.open(p)).convert("RGB")
+        w, h = im.size
+        if w / h < 0.8:            # 縦長すぎる → 上下をカットして 4:5
+            nh = round(w * 5 / 4)
+            top = (h - nh) // 2
+            im = im.crop((0, top, w, top + nh))
+        elif w / h > 1.91:         # 横長すぎる → 左右をカット
+            nw = round(h * 1.91)
+            left = (w - nw) // 2
+            im = im.crop((left, 0, left + nw, h))
+        if im.width > 1080:
+            im = im.resize((1080, round(im.height * 1080 / im.width)), Image.LANCZOS)
+        dest = READY_DIR / f"{key}_{i}.jpg"
+        im.save(dest, "JPEG", quality=90)
+        out.append(dest)
+    return out
+
+
+def push_ready_photos():
+    """整えた写真をGitHubに上げて、そのコミットのIDを返す"""
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+    git("config", "user.name", "story-bot")
+    git("config", "user.email", "story-bot@users.noreply.github.com")
+    git("add", "-A", "feed_ready")
+    if git("status", "--porcelain", "feed_ready"):
+        git("commit", "-m", "feed photos ready")
+        git("pull", "--rebase")
+        git("push")
+    return git("rev-parse", "HEAD")
 
 
 # ---------- 状態 ----------
@@ -187,9 +234,10 @@ def main():
     photos = products[key][:10]
     print(f"今日の商品: {key}({len(photos)}枚: {', '.join(p.name for p in photos)})/ 残り{len(waiting) - 1}商品")
 
+    ready = prepare_photos(key, photos)
+    sha = push_ready_photos()
     repo = os.environ["GITHUB_REPOSITORY"]
-    sha = os.environ["GITHUB_SHA"]
-    urls = [f"https://raw.githubusercontent.com/{repo}/{sha}/products/{urllib.parse.quote(p.name)}" for p in photos]
+    urls = [f"https://raw.githubusercontent.com/{repo}/{sha}/feed_ready/{p.name}" for p in ready]
     post_feed(token, urls)
 
     state.setdefault("posted", []).append(key)
