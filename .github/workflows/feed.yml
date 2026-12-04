@@ -38,6 +38,8 @@ jobs:
         with:
           python-version: "3.12"
 
+      - run: pip install pillow
+
       - name: 商品を投稿
         env:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
@@ -51,5 +53,6 @@ jobs:
             git config user.email "story-bot@users.noreply.github.com"
             git add feed_state.json
             git commit -m "feed posted $(TZ=Asia/Tokyo date +%F)"
+            git pull --rebase
             git push
           fi
