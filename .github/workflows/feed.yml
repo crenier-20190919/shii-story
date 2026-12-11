@@ -2,9 +2,9 @@ name: 商品フィード投稿
 
 on:
   schedule:
-    # 毎日 18:45(日本時間)に起動し、19:58 まで待ってから投稿する
-    # 24:00 を過ぎて動いたとき(大幅な遅れ)は、その日はスキップする
-    - cron: "45 9 * * *"
+    # 夜 19:13〜23:43(日本時間)の間に30分おきに起動する。GitHubが遅れたり飛ばしたりしても、
+    # どれか1回が動けば 19:58 以降に投稿される(2回目以降は「投稿済み」で何もしない)
+    - cron: "13,43 10,11,12,13,14 * * *"
   workflow_dispatch:
     inputs:
       force:
@@ -33,7 +33,11 @@ jobs:
           start=$(TZ=Asia/Tokyo date -d "18:00" +%s)
           target=$(TZ=Asia/Tokyo date -d "19:58" +%s)
           end=$(TZ=Asia/Tokyo date -d "23:59:59" +%s)
-          if [ "$now" -lt "$start" ] || [ "$now" -ge "$end" ]; then
+          if [ "$now" -lt $(( target - 3600 )) ]; then
+            echo "まだ早いので、この回は何もしません(次の回で投稿します)"
+            echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$now" -ge "$end" ]; then
             echo "GitHubの起動が大きく遅れたため、今日はスキップします(投稿できる時間外)"
             echo "go=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
